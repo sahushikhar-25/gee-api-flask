@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: gee-api-service
+    env: python
+    region: oregon
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn gee_api_flask:app
+    envVars:
+      - key: GOOGLE_APPLICATION_CREDENTIALS
+        value: /etc/secrets/gee_service.json
+    secrets:
+      - source: gee_service_json

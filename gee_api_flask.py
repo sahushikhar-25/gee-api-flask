@@ -8,17 +8,7 @@ Body (JSON):
   "lat_max": 26.6,
   "lon_min": 80.2,
   "lon_max": 80.5,
-  "save_local": true     # optional; if true, saves TIFs under ./outputs/
-}
-
-Response (success):
-{
-  "status": "success",
-  "timestamp": "...",
-  "region": [lon_min, lat_min, lon_max, lat_max],
-  "ndvi_url": "...",
-  "lst_url": "...",
-  "local_paths": { "ndvi_local": "...", "lst_local": "..." }
+  "save_local": true
 }
 """
 
@@ -38,26 +28,28 @@ app = Flask(__name__)
 CORS(app)
 
 # ---------------------------
-# Earth Engine initialization (Service Account)
+# Earth Engine initialization
 # ---------------------------
-
 EE_INIT_ERROR = None
 SERVICE_ACCOUNT = None
 PROJECT_ID = None
 
 try:
-    if os.environ.get("GEE_KEY_JSON"):  # Running on Render
-        key_info = json.loads(os.environ["GEE_KEY_JSON"])
+    # 🔹 Check if running on Render (key from environment)
+    key_json = os.environ.get("GEE_SERVICE_JSON")
+    if key_json:
+        key_info = json.loads(key_json)
         SERVICE_ACCOUNT = key_info.get("client_email")
         PROJECT_ID = key_info.get("project_id")
 
         credentials = ee.ServiceAccountCredentials(
-            SERVICE_ACCOUNT, key_data=os.environ["GEE_KEY_JSON"]
+            SERVICE_ACCOUNT, key_data=key_json
         )
         ee.Initialize(credentials, project=PROJECT_ID)
-        print(f"✅ EE initialized using Render environment for {SERVICE_ACCOUNT}")
+        print(f"✅ EE initialized from Render with {SERVICE_ACCOUNT}")
 
-    else:  # Running locally
+    else:
+        # 🔹 Running locally
         KEY_PATH = r"E:\gee_api\keys\gee_service.json"
         with open(KEY_PATH, "r", encoding="utf8") as f:
             key_info = json.load(f)
@@ -66,7 +58,7 @@ try:
         PROJECT_ID = key_info.get("project_id")
         credentials = ee.ServiceAccountCredentials(SERVICE_ACCOUNT, KEY_PATH)
         ee.Initialize(credentials, project=PROJECT_ID)
-        print(f"✅ EE initialized locally with {SERVICE_ACCOUNT} under project {PROJECT_ID}")
+        print(f"✅ EE initialized locally with {SERVICE_ACCOUNT}")
 
 except Exception as e:
     EE_INIT_ERROR = str(e)
@@ -108,38 +100,36 @@ def process():
 
     aoi = ee.Geometry.Rectangle([lon_min, lat_min, lon_max, lat_max])
 
-    # Use last 1 year period
+    # 1-year range
     end_date = datetime.date.today()
     start_date = end_date - datetime.timedelta(days=365)
-    start_str = start_date.isoformat()
-    end_str = end_date.isoformat()
 
-    # ------------------ MODIS NDVI ------------------
+    # ------------------ NDVI (MODIS) ------------------
     try:
         ndvi_col = ee.ImageCollection("MODIS/061/MOD13Q1") \
-            .filterDate(start_str, end_str) \
+            .filterDate(start_date.isoformat(), end_date.isoformat()) \
             .filterBounds(aoi) \
             .select("NDVI")
         ndvi_img = ndvi_col.mean().multiply(0.0001).clip(aoi)
     except Exception as e:
         return jsonify({"error": f"Failed to prepare NDVI: {e}"}), 500
 
-    # ------------------ MODIS LST ------------------
+    # ------------------ LST (MODIS) ------------------
     try:
         lst_col = ee.ImageCollection("MODIS/061/MOD11A2") \
-            .filterDate(start_str, end_str) \
+            .filterDate(start_date.isoformat(), end_date.isoformat()) \
             .filterBounds(aoi) \
             .select("LST_Day_1km")
         lst_img = lst_col.mean().multiply(0.02).subtract(273.15).rename("LST_C").clip(aoi)
     except Exception as e:
         return jsonify({"error": f"Failed to prepare LST: {e}"}), 500
 
-    # ------------------ Generate download URLs ------------------
     try:
         region_geojson = aoi.getInfo()["coordinates"]
     except Exception as e:
         return jsonify({"error": f"Failed to get region coordinates: {e}"}), 500
 
+    # ------------------ Download URLs ------------------
     try:
         ndvi_url = ndvi_img.getDownloadURL({
             "region": region_geojson,
@@ -169,7 +159,7 @@ def process():
         "note": "Temporary download URLs (valid a few hours)."
     }
 
-    # ------------------ Optional local save ------------------
+    # Optional local saving
     if save_local:
         out_dir = Path("outputs")
         out_dir.mkdir(parents=True, exist_ok=True)

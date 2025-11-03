@@ -1,26 +1,29 @@
 """
-gee_api_flask.py — Earth Engine API with Swagger UI for NDVI & LST download.
+gee_api_flask.py — Simplified Earth Engine API for NDVI & LST download.
 
-Endpoints:
------------
 POST /process
-  Body (JSON):
-    {
-      "lat_min": 26.3,
-      "lat_max": 26.6,
-      "lon_min": 80.2,
-      "lon_max": 80.5,
-      "save_local": true
-    }
+Body (JSON):
+{
+  "lat_min": 26.3,
+  "lat_max": 26.6,
+  "lon_min": 80.2,
+  "lon_max": 80.5,
+  "save_local": true     # optional; if true, saves TIFs under ./outputs/
+}
 
-GET /health
-  Returns {"status": "ok", "ee_initialized": true}
-
-Swagger UI available at: http://127.0.0.1:5000/docs
+Response (success):
+{
+  "status": "success",
+  "timestamp": "...",
+  "region": [lon_min, lat_min, lon_max, lat_max],
+  "ndvi_url": "...",
+  "lst_url": "...",
+  "local_paths": { "ndvi_local": "...", "lst_local": "..." }
+}
 """
+
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-from flask_swagger_ui import get_swaggerui_blueprint
 import ee
 import datetime
 import os
@@ -29,31 +32,41 @@ import requests
 from pathlib import Path
 
 # ---------------------------
-# Flask initialization
+# Flask App Setup
 # ---------------------------
 app = Flask(__name__)
 CORS(app)
 
 # ---------------------------
-# Earth Engine initialization
+# Earth Engine initialization (Service Account)
 # ---------------------------
-KEY_PATH = r"E:\gee_api\keys\gee_service.json"
+
+EE_INIT_ERROR = None
+SERVICE_ACCOUNT = None
+PROJECT_ID = None
 
 try:
-    with open(KEY_PATH, "r", encoding="utf8") as f:
-        key_info = json.load(f)
+    if os.environ.get("GEE_KEY_JSON"):  # Running on Render
+        key_info = json.loads(os.environ["GEE_KEY_JSON"])
+        SERVICE_ACCOUNT = key_info.get("client_email")
+        PROJECT_ID = key_info.get("project_id")
 
-    SERVICE_ACCOUNT = key_info.get("client_email")
-    PROJECT_ID = key_info.get("project_id")
+        credentials = ee.ServiceAccountCredentials(
+            SERVICE_ACCOUNT, key_data=os.environ["GEE_KEY_JSON"]
+        )
+        ee.Initialize(credentials, project=PROJECT_ID)
+        print(f"✅ EE initialized using Render environment for {SERVICE_ACCOUNT}")
 
-    if not SERVICE_ACCOUNT or not PROJECT_ID:
-        raise ValueError("Missing 'client_email' or 'project_id' in key file")
+    else:  # Running locally
+        KEY_PATH = r"E:\gee_api\keys\gee_service.json"
+        with open(KEY_PATH, "r", encoding="utf8") as f:
+            key_info = json.load(f)
 
-    credentials = ee.ServiceAccountCredentials(SERVICE_ACCOUNT, KEY_PATH)
-    ee.Initialize(credentials, project=PROJECT_ID)
-
-    print(f"✅ Earth Engine initialized successfully with {SERVICE_ACCOUNT} under project {PROJECT_ID}")
-    EE_INIT_ERROR = None
+        SERVICE_ACCOUNT = key_info.get("client_email")
+        PROJECT_ID = key_info.get("project_id")
+        credentials = ee.ServiceAccountCredentials(SERVICE_ACCOUNT, KEY_PATH)
+        ee.Initialize(credentials, project=PROJECT_ID)
+        print(f"✅ EE initialized locally with {SERVICE_ACCOUNT} under project {PROJECT_ID}")
 
 except Exception as e:
     EE_INIT_ERROR = str(e)
@@ -190,75 +203,8 @@ def health():
 
 
 # ---------------------------
-# Swagger UI Setup
-# ---------------------------
-SWAGGER_URL = '/docs'
-API_URL = '/static/swagger.json'
-
-swaggerui_blueprint = get_swaggerui_blueprint(
-    SWAGGER_URL,
-    API_URL,
-    config={'app_name': "🌾 GEE NDVI & LST API"}
-)
-app.register_blueprint(swaggerui_blueprint, url_prefix=SWAGGER_URL)
-
-
-@app.route("/static/swagger.json")
-def swagger_spec():
-    spec = {
-        "swagger": "2.0",
-        "info": {
-            "title": "🌾 GEE NDVI & LST API",
-            "version": "1.0.0",
-            "description": "Fetch NDVI & LST GeoTIFFs from Google Earth Engine using bounding box."
-        },
-        "host": "127.0.0.1:5000",
-        "basePath": "/",
-        "schemes": ["http"],
-        "paths": {
-            "/process": {
-                "post": {
-                    "summary": "Generate NDVI & LST download URLs",
-                    "description": "Provide bounding box (lat/lon) to generate temporary download links for NDVI and LST GeoTIFFs.",
-                    "parameters": [
-                        {
-                            "name": "body",
-                            "in": "body",
-                            "required": True,
-                            "schema": {
-                                "type": "object",
-                                "properties": {
-                                    "lat_min": {"type": "number", "example": 26.7},
-                                    "lat_max": {"type": "number", "example": 27.0},
-                                    "lon_min": {"type": "number", "example": 80.8},
-                                    "lon_max": {"type": "number", "example": 81.1},
-                                    "save_local": {"type": "boolean", "example": False}
-                                }
-                            }
-                        }
-                    ],
-                    "responses": {
-                        "200": {"description": "Success — NDVI & LST URLs returned"},
-                        "500": {"description": "Internal Server Error"}
-                    }
-                }
-            },
-            "/health": {
-                "get": {
-                    "summary": "Health check",
-                    "responses": {
-                        "200": {"description": "Server and EE status"}
-                    }
-                }
-            }
-        }
-    }
-    return jsonify(spec)
-
-
-# ---------------------------
 # Run server
 # ---------------------------
 if __name__ == "__main__":
     print("EE init error (None means OK):", EE_INIT_ERROR)
-    app.run(host="0.0.0.0", port=5000)
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
